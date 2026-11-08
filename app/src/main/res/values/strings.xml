@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Exifix</string>
+    <string name="tagline">Filename date → photo EXIF / video metadata</string>
+    <string name="select_folder">Folder</string>
+    <string name="select_files">Files</string>
+    <string name="rescan">Rescan</string>
+    <string name="options">Options</string>
+    <string name="undo_last">Undo last batch</string>
+    <string name="cancel">Cancel</string>
+    <string name="tab_confirm">Confirm formats</string>
+    <string name="tab_results">Results</string>
+    <string name="confirm_clear_cut">Confirm all clear-cut formats</string>
+    <string name="select_mismatches">Select mismatches</string>
+    <string name="export_csv">Export CSV</string>
+    <string name="write">Write</string>
+    <string name="correct">Correct</string>
+    <string name="swap_day_month">Swap day/month</string>
+    <string name="not_a_date">Not a date</string>
+    <string name="remember_format">Don\'t ask again for this format</string>
+    <string name="empty_hint">Pick a folder or some files to scan.\n\nNothing is changed until you confirm the detected date formats and tap Write.</string>
+</resources>

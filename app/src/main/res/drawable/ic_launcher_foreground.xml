@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- calendar body -->
+    <path android:fillColor="#FFFFFF" android:pathData="M32,38h44a4,4 0,0 1,4 4v30a4,4 0,0 1,-4 4h-44a4,4 0,0 1,-4 -4v-30a4,4 0,0 1,4 -4z"/>
+    <path android:fillColor="#1565C0" android:pathData="M28,42a4,4 0,0 1,4 -4h44a4,4 0,0 1,4 4v6h-52z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M38,32h4v10h-4zM66,32h4v10h-4z"/>
+    <!-- check mark -->
+    <path android:fillColor="#00000000" android:strokeColor="#1565C0" android:strokeWidth="5"
+        android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M42,61l8,8l16,-16"/>
+</vector>
