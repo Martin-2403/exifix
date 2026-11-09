@@ -65,12 +65,12 @@ class JobService : Service() {
                 }
             } catch (ex: Exception) {
                 Log.e("Exifix", "job failed", ex)
-                "Job failed: ${ex.message ?: ex.javaClass.simpleName}"
+                JobSummary(JobSummary.Kind.FAILED, "Job failed", note = ex.message ?: ex.javaClass.simpleName)
             }
-            Session.lastSummary = summary
-            Session.progress.value = Progress(running = false, message = summary)
+            Session.lastResult = summary
+            Session.progress.value = Progress(running = false, message = summary.asText())
             Session.cancelRequested = false
-            notifyDone(summary)
+            notifyDone(summary.asText())
             running = false
             ServiceCompat.stopForeground(this@JobService, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()

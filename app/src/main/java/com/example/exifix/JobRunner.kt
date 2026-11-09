@@ -24,7 +24,7 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
 
     // ------------------------------------------------------------------ scan
 
-    suspend fun scan(req: JobRequest.Scan): String {
+    suspend fun scan(req: JobRequest.Scan): JobSummary {
         val refs = if (req.treeUri != null) {
             media.listTree(req.treeUri, req.options.includeSubfolders, ::cancelled) { n ->
                 if (n % 50 == 0) progress("Listing files", n, 0, "$n files found")
@@ -56,8 +56,12 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
         withContext(Dispatchers.Main) {
             Session.publishScan(entries, remembered)
         }
-        return (if (wasCancelled) "Scan cancelled after ${entries.size} files. " else "Scanned ${entries.size} files. ") +
-            summarize(entries)
+        // the per-status counts are shown live from Session; only the outcome goes here
+        return JobSummary(
+            JobSummary.Kind.SCAN,
+            title = if (wasCancelled) "Scan cancelled" else "Scan finished",
+            note = if (wasCancelled) "Stopped after ${entries.size} of ${refs.size} files." else "${entries.size} files scanned.",
+        )
     }
 
     private fun readEmbedded(e: FileEntry) {
@@ -74,13 +78,9 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
         }
     }
 
-    private fun summarize(entries: List<FileEntry>): String =
-        entries.groupingBy { it.status }.eachCount().entries.sortedBy { it.key.ordinal }
-            .joinToString(", ") { "${it.value} ${it.key.label.lowercase()}" }
-
     // ------------------------------------------------------------------ apply
 
-    suspend fun apply(req: JobRequest.Apply): String {
+    suspend fun apply(req: JobRequest.Apply): JobSummary {
         val batch = undoLog.startBatch()
         var written = 0
         var verifyFailed = 0
@@ -128,9 +128,18 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
             media.requestMediaRescan(touched)
             withContext(Dispatchers.Main) { Session.changed() }
         }
-        val prefix = if (cancelled()) "Cancelled. " else ""
-        return "${prefix}Written: $written, verify failed: $verifyFailed, failed: $failed." +
-            if (written + verifyFailed > 0) " Undo is available." else ""
+        val wasCancelled = cancelled()
+        return JobSummary(
+            JobSummary.Kind.WRITE,
+            title = if (wasCancelled) "Last write (cancelled)" else "Last write",
+            items = listOf(
+                JobSummary.Item("Written", written, JobSummary.Tone.GOOD),
+                JobSummary.Item("Verify failed", verifyFailed, JobSummary.Tone.BAD),
+                JobSummary.Item("Failed", failed, JobSummary.Tone.BAD),
+                JobSummary.Item("Not processed", req.items.size - written - verifyFailed - failed, JobSummary.Tone.NEUTRAL),
+            ),
+            note = if (written + verifyFailed > 0) "Undo is available." else "",
+        )
     }
 
     private fun writeImage(e: FileEntry, target: LocalDateTime, batch: UndoLog.Batch, writeOffset: Boolean): Boolean {
@@ -173,8 +182,8 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
 
     // ------------------------------------------------------------------ undo
 
-    suspend fun undo(): String {
-        val batchFile = undoLog.latest() ?: return "Nothing to undo."
+    suspend fun undo(): JobSummary {
+        val batchFile = undoLog.latest() ?: return JobSummary(JobSummary.Kind.UNDO, "Undo", note = "Nothing to undo.")
         val items = undoLog.read(batchFile)
         var restored = 0
         var changedSince = 0
@@ -239,10 +248,22 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
             refreshed.forEach { (e, d) -> e.embedded = d; Session.recompute(e) }
             Session.changed()
         }
-        val prefix = if (cancelled()) "Cancelled. " else ""
-        return "${prefix}Undo: restored $restored, changed since (left as is) $changedSince, failed $failed." +
-            (if (cancelled()) " Tap Undo again to continue." else "") +
-            if (failed > 0) " The batch is kept so you can retry." else ""
+        val wasCancelled = cancelled()
+        return JobSummary(
+            JobSummary.Kind.UNDO,
+            title = if (wasCancelled) "Last undo (cancelled)" else "Last undo",
+            items = listOf(
+                JobSummary.Item("Restored", restored, JobSummary.Tone.GOOD),
+                JobSummary.Item("Changed since, left as is", changedSince, JobSummary.Tone.NEUTRAL),
+                JobSummary.Item("Failed", failed, JobSummary.Tone.BAD),
+                JobSummary.Item("Not processed", items.size - restored - changedSince - failed, JobSummary.Tone.NEUTRAL),
+            ),
+            note = when {
+                wasCancelled -> "Tap Undo again to continue."
+                failed > 0 -> "The batch is kept so you can retry."
+                else -> ""
+            },
+        )
     }
 
     companion object {

@@ -4,5 +4,6 @@
         <item name="android:colorAccent">#1565C0</item>
         <item name="android:colorPrimary">#1565C0</item>
         <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

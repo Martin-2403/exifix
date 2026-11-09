@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var list: ListView
     private lateinit var groupAdapter: GroupAdapter
     private lateinit var resultAdapter: ResultAdapter
+    private lateinit var summaryTable: SummaryTable
     private var mode = Mode.RESULTS
     private var filter = 0
     private var sort = 0
@@ -137,6 +138,12 @@ class MainActivity : ComponentActivity() {
         click(R.id.btnWrite) { confirmWrite() }
 
         setupSpinner(R.id.filterSpinner, filters, filter) { filter = it; render() }
+        summaryTable = SummaryTable(this, findViewById(R.id.summaryBox)) { f ->
+            mode = Mode.RESULTS
+            filter = f
+            findViewById<Spinner>(R.id.filterSpinner).setSelection(f) // listener re-renders
+            render()
+        }
         setupSpinner(R.id.sortSpinner, sorts, sort) { sort = it; render() }
 
         lifecycleScope.launch {
@@ -161,7 +168,9 @@ class MainActivity : ComponentActivity() {
         val p = Session.progress.value
         val running = p.running
         val hasEntries = Session.entries.isNotEmpty()
-        if (lastRunning && !running && hasEntries && mode == Mode.RESULTS && Session.pendingGroups() > 0 && p.message.startsWith("Scan")) {
+        if (lastRunning && !running && hasEntries && mode == Mode.RESULTS && Session.pendingGroups() > 0 &&
+            Session.lastResult?.kind == JobSummary.Kind.SCAN
+        ) {
             mode = Mode.CONFIRM
         }
         lastRunning = running
@@ -180,20 +189,11 @@ class MainActivity : ComponentActivity() {
         enable(R.id.btnRescan, !running && Session.lastSource != null)
         enable(R.id.btnUndo, !running && UndoLog(File(filesDir, "undo")).latest() != null)
 
-        val counts = Session.counts()
-        val summary = buildString {
-            if (hasEntries) {
-                append("${Session.entries.size} files")
-                Status.entries.forEach { s -> counts[s]?.let { append("  ·  $it ${s.label.lowercase()}") } }
-            }
-            // scan summaries repeat the counts above; show only write/undo results
-            if (!running && Session.lastSummary.isNotEmpty() && !(hasEntries && Session.lastSummary.startsWith("Scanned"))) {
-                if (isNotEmpty()) append("\n")
-                append(Session.lastSummary)
-            }
-        }
-        text(R.id.summaryText, summary)
-        show(R.id.summaryText, summary.isNotEmpty())
+        summaryTable.render(
+            Session.entries,
+            Session.lastResult.takeIf { !running },
+            activeFilter = if (mode == Mode.RESULTS) filter else -1,
+        )
 
         val pending = Session.pendingGroups()
         show(R.id.tabs, hasEntries)
@@ -269,7 +269,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startScan(req: JobRequest.Scan) {
         Session.lastSource = req
-        Session.lastSummary = ""
+        Session.lastResult = null
         mode = Mode.RESULTS
         startJob(req)
     }

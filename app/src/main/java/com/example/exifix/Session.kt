@@ -68,6 +68,24 @@ data class Progress(
     val message: String = "",
 )
 
+/** Structured result of a job, shown as a table in the app and as text in the notification. */
+data class JobSummary(
+    val kind: Kind,
+    val title: String,
+    val items: List<Item> = emptyList(),
+    val note: String = "",
+) {
+    enum class Kind { SCAN, WRITE, UNDO, FAILED }
+    enum class Tone { GOOD, BAD, NEUTRAL }
+    data class Item(val label: String, val count: Int, val tone: Tone)
+
+    fun asText(): String = listOfNotNull(
+        title,
+        items.takeIf { it.isNotEmpty() }?.joinToString(", ") { "${it.label}: ${it.count}" },
+        note.takeIf { it.isNotEmpty() },
+    ).joinToString(" · ")
+}
+
 sealed class JobRequest {
     data class Scan(val treeUri: Uri?, val files: List<Uri>, val options: Options) : JobRequest()
     data class Apply(val items: List<Pair<FileEntry, LocalDateTime>>, val options: Options) : JobRequest()
@@ -87,7 +105,7 @@ object Session {
     val swapped = mutableSetOf<DatePattern>()
     var options = Options()
     var lastSource: JobRequest.Scan? = null
-    var lastSummary: String = ""
+    var lastResult: JobSummary? = null
 
     val progress = MutableStateFlow(Progress())
     /** Bumped whenever entries/decisions change, so the UI redraws. */

@@ -97,13 +97,13 @@
         </LinearLayout>
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/summaryText"
+    <!-- filled by SummaryTable -->
+    <LinearLayout
+        android:id="@+id/summaryBox"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
-        android:textSize="13sp" />
+        android:orientation="vertical"
+        android:paddingBottom="6dp" />
 
     <LinearLayout
         android:id="@+id/tabs"

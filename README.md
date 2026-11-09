@@ -28,7 +28,8 @@ embedded date.
      be confirmed one by one. Clear-cut formats like `IMG_20230415_183245` can be confirmed in one
      tap and remembered for later scans.
    - Nothing from an unconfirmed group can be written.
-4. **Results.** Filter and sort the list. *Date missing* rows from confirmed groups are
+4. **Results.** A summary table at the top shows the count per status and the outcome of the last
+   write or undo; tap a cell to filter the list to those files. Filter and sort the list. *Date missing* rows from confirmed groups are
    pre-selected; *Mismatch* rows are only written if you select them. Tap a row to set a date by
    hand or to exclude it.
 5. **Write.** After a confirmation dialog, the job runs in a foreground service (it keeps going with

@@ -97,6 +97,14 @@ class GroupAdapter(
     }
 }
 
+fun statusColor(s: Status): Int = when (s) {
+    Status.MATCH -> GroupAdapter.GREEN
+    Status.MISMATCH -> GroupAdapter.ORANGE
+    Status.EMBEDDED_MISSING -> GroupAdapter.BLUE
+    Status.ERROR -> GroupAdapter.RED
+    else -> GroupAdapter.GREY
+}
+
 /** Rows of the results list. */
 class ResultAdapter(
     private val inflater: LayoutInflater,
@@ -137,11 +145,7 @@ class ResultAdapter(
             when {
                 e.result == WriteResult.WRITTEN || e.result == WriteResult.RESTORED -> GroupAdapter.GREEN
                 e.result != null -> GroupAdapter.RED
-                e.status == Status.MATCH -> GroupAdapter.GREEN
-                e.status == Status.MISMATCH -> GroupAdapter.ORANGE
-                e.status == Status.EMBEDDED_MISSING -> GroupAdapter.BLUE
-                e.status == Status.ERROR -> GroupAdapter.RED
-                else -> GroupAdapter.GREY
+                else -> statusColor(e.status)
             },
         )
 
