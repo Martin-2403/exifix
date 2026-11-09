@@ -25,6 +25,9 @@ class GroupAdapter(
 ) : BaseAdapter() {
     var groups: List<PatternGroup> = emptyList()
 
+    /** Groups whose card lists every file (only relevant for groups above [SHOW_ALL_UP_TO]). */
+    val expanded = mutableSetOf<com.example.exifix.core.DatePattern>()
+
     override fun getCount() = groups.size
     override fun getItem(position: Int) = groups[position]
     override fun getItemId(position: Int) = groups[position].pattern.ordinal.toLong()
@@ -57,14 +60,28 @@ class GroupAdapter(
             },
         )
 
-        val samples = g.samples.joinToString("\n\n") { i ->
+        // small groups: list every file; big groups: 3 samples + "Show all"
+        val showAll = g.members.size <= SHOW_ALL_UP_TO || g.pattern in expanded
+        val shown = if (showAll) g.members.sortedBy { Session.entries[it].path.lowercase() }.take(MAX_LISTED) else g.samples
+        val lines = shown.joinToString(if (showAll) "\n" else "\n\n") { i ->
             val e = Session.entries[i]
-            val p = e.parsed ?: return@joinToString e.name
-            val main = "${e.name}\n   → ${PatternGrouper.formatLong(p.dateTime, p.hasTime)}"
+            val p = e.parsed ?: return@joinToString e.path
+            val main = "${e.path}\n   → ${PatternGrouper.formatLong(p.dateTime, p.hasTime)}"
             val alt = p.alternative?.let { "\n   (other reading: ${PatternGrouper.formatLong(it, p.hasTime)})" } ?: ""
             main + alt
         }
-        v.findViewById<TextView>(R.id.groupSamples).text = samples
+        val more = g.members.size - shown.size
+        v.findViewById<TextView>(R.id.groupSamples).text =
+            if (showAll && more > 0) "$lines\n\n… and $more more (see Results)" else lines
+
+        v.findViewById<TextView>(R.id.btnExpand).apply {
+            visibility = if (g.members.size > SHOW_ALL_UP_TO) View.VISIBLE else View.GONE
+            text = if (g.pattern in expanded) "Show fewer ▴" else "Show all ${g.members.size} files ▾"
+            setOnClickListener {
+                if (!expanded.add(g.pattern)) expanded.remove(g.pattern)
+                notifyDataSetChanged()
+            }
+        }
 
         v.findViewById<Button>(R.id.btnCorrect).apply {
             isEnabled = decision != Decision.CONFIRMED
@@ -89,6 +106,11 @@ class GroupAdapter(
     }
 
     companion object {
+        /** Groups up to this size always list all their files. */
+        const val SHOW_ALL_UP_TO = 10
+        /** Upper bound for an expanded card, so huge groups stay responsive. */
+        const val MAX_LISTED = 300
+
         val GREEN = Color.rgb(46, 125, 50)
         val ORANGE = Color.rgb(230, 81, 0)
         val BLUE = Color.rgb(21, 101, 192)
@@ -124,6 +146,15 @@ class ResultAdapter(
         val writable = Session.isWritable(e)
 
         v.findViewById<TextView>(R.id.name).text = e.path
+
+        val type = when (e.kind) {
+            com.example.exifix.core.MediaKind.IMAGE -> "JPEG photo"
+            com.example.exifix.core.MediaKind.VIDEO -> e.name.substringAfterLast('.', "").uppercase() + " video"
+            com.example.exifix.core.MediaKind.OTHER -> e.name.substringAfterLast('.', "").uppercase().ifEmpty { "unknown" } + " file"
+        }
+        // confirmation state is already in the status line ("confirm format first" / "format rejected")
+        val format = e.parsed?.pattern?.label ?: "no date format detected"
+        v.findViewById<TextView>(R.id.format).text = "Format: $format  ·  $type"
 
         val nameDate = when {
             e.manualDate != null -> "Manual: ${fmt.format(e.manualDate)}"

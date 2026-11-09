@@ -30,6 +30,14 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/format"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:alpha="0.8"
+            android:maxLines="2"
+            android:textSize="12sp" />
+
+        <TextView
             android:id="@+id/dates"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
