@@ -58,10 +58,27 @@ class JobService : Service() {
         scope.launch {
             val runner = JobRunner(applicationContext, ::report)
             val summary = try {
-                when (request) {
-                    is JobRequest.Scan -> runner.scan(request)
-                    is JobRequest.Apply -> runner.apply(request)
-                    is JobRequest.Undo -> runner.undo()
+                // An interrupted photo write (app killed, power loss) is settled before anything else.
+                report("Checking for interrupted writes", 0, 0, "")
+                val recovery = runner.recover(request as? JobRequest.Recover)
+                when {
+                    request is JobRequest.Recover -> recovery ?: JobSummary(JobSummary.Kind.RECOVER, "Nothing to repair")
+                    recovery?.kind == JobSummary.Kind.FAILED && request !is JobRequest.Scan -> recovery.copy(
+                        title = "Write blocked",
+                        note = recovery.note + " Settle it first (see the dialog).",
+                    )
+                    else -> {
+                        val result = when (request) {
+                            is JobRequest.Scan -> runner.scan(request)
+                            is JobRequest.Apply -> runner.apply(request)
+                            is JobRequest.Undo -> runner.undo()
+                            is JobRequest.Recover -> error("handled above")
+                        }
+                        if (recovery == null) result else result.copy(
+                            recoveryNote = "${recovery.title}: ${recovery.note}",
+                            recoveryOk = recovery.kind != JobSummary.Kind.FAILED,
+                        )
+                    }
                 }
             } catch (ex: Exception) {
                 Log.e("Exifix", "job failed", ex)

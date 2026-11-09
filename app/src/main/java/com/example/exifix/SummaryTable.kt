@@ -12,6 +12,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.Space
 import android.widget.TableLayout
 import android.widget.TableRow
 import android.widget.TextView
@@ -53,6 +54,7 @@ class SummaryTable(
                 if (result.title.contains("cancelled") || entries.isEmpty()) container.addView(header(result.title, result.note))
             }
             JobSummary.Kind.FAILED -> container.addView(header(result.title, result.note, GroupAdapter.RED))
+            JobSummary.Kind.RECOVER -> container.addView(header(result.title, result.note, GroupAdapter.GREEN))
             JobSummary.Kind.WRITE, JobSummary.Kind.UNDO -> {
                 container.addView(header(result.title, result.note))
                 // always show the main outcome and failures; other rows only when they happened
@@ -68,6 +70,7 @@ class SummaryTable(
                 container.addView(table(cells, activeFilter))
             }
         }
+        if (result.recoveryNote.isNotEmpty()) container.addView(header(result.recoveryNote, "", if (result.recoveryOk) GroupAdapter.GREEN else GroupAdapter.RED))
     }
 
     private fun header(title: String, note: String, color: Int? = null): TextView = TextView(context).apply {
@@ -85,7 +88,8 @@ class SummaryTable(
         cells.chunked(COLUMNS).forEach { rowCells ->
             val row = TableRow(context)
             rowCells.forEach { row.addView(cell(it, it.filter == activeFilter)) }
-            repeat(COLUMNS - rowCells.size) { row.addView(View(context), cellParams()) } // keep columns aligned
+            // keep columns aligned; Space measures to 0 height (a plain View would take all available height)
+            repeat(COLUMNS - rowCells.size) { row.addView(Space(context), cellParams()) }
             addView(row)
         }
     }

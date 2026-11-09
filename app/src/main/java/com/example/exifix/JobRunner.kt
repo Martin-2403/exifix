@@ -8,6 +8,7 @@ import com.example.exifix.core.MediaKind
 import com.example.exifix.core.Mp4Metadata
 import com.example.exifix.core.UndoEntry
 import com.example.exifix.core.UndoLog
+import com.example.exifix.core.WriteJournal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -17,6 +18,7 @@ import java.time.ZoneId
 /** Runs scan / apply / undo jobs. Called from [JobService] on a background dispatcher. */
 class JobRunner(private val context: Context, private val progress: (title: String, done: Int, total: Int, msg: String) -> Unit) {
     private val media = MediaAccess(context)
+    private val writer = SafeWriter(context)
     private val zone: ZoneId = ZoneId.systemDefault()
     private val undoLog = UndoLog(File(context.filesDir, "undo"))
 
@@ -86,6 +88,7 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
         var verifyFailed = 0
         var failed = 0
         val touched = mutableListOf<Uri>()
+        var stoppedBy: PendingRecoveryException? = null
         try {
             for ((i, pair) in req.items.withIndex()) {
                 if (cancelled()) break
@@ -108,6 +111,7 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
                     Log.w(TAG, "write failed for ${e.name}", ex)
                     result = WriteResult.FAILED
                     message = ex.message ?: ex.javaClass.simpleName
+                    if (ex is PendingRecoveryException) stoppedBy = ex
                 }
                 when (result) {
                     WriteResult.WRITTEN -> written++
@@ -122,6 +126,7 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
                     Session.recompute(e)
                     if (i % 20 == 0) Session.changed()
                 }
+                if (stoppedBy != null) break
             }
         } finally {
             batch.finish()
@@ -129,16 +134,26 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
             withContext(Dispatchers.Main) { Session.changed() }
         }
         val wasCancelled = cancelled()
+        // the failed file's original couldn't be put back right away: retry once now
+        val recoveryNote = if (stoppedBy != null) recover()?.note else null
         return JobSummary(
             JobSummary.Kind.WRITE,
-            title = if (wasCancelled) "Last write (cancelled)" else "Last write",
+            title = when {
+                stoppedBy != null -> "Last write (stopped)"
+                wasCancelled -> "Last write (cancelled)"
+                else -> "Last write"
+            },
             items = listOf(
                 JobSummary.Item("Written", written, JobSummary.Tone.GOOD),
                 JobSummary.Item("Verify failed", verifyFailed, JobSummary.Tone.BAD),
                 JobSummary.Item("Failed", failed, JobSummary.Tone.BAD),
                 JobSummary.Item("Not processed", req.items.size - written - verifyFailed - failed, JobSummary.Tone.NEUTRAL),
             ),
-            note = if (written + verifyFailed > 0) "Undo is available." else "",
+            note = listOfNotNull(
+                stoppedBy?.message?.let { "Stopped: $it." },
+                recoveryNote,
+                "Undo is available.".takeIf { written + verifyFailed > 0 },
+            ).joinToString(" "),
         )
     }
 
@@ -146,9 +161,9 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
         val value = MediaAccess.EXIF_FORMAT.format(target)
         val values = MediaAccess.DATE_TAGS.associateWith { value } +
             if (writeOffset) MediaAccess.OFFSET_TAGS.associateWith { MediaAccess.exifOffset(target, zone) } else emptyMap()
-        val before = media.readImageTags(e.uri) // date + offset tags, for undo
-        batch.append(UndoEntry(e.uri.toString(), e.name, MediaKind.IMAGE, value, previousTags = before))
-        media.writeImageTags(e.uri, values, requireSameTail = e.motionPhoto)
+        writer.writeImageTags(e.uri, e.name, values) { before ->
+            batch.append(UndoEntry(e.uri.toString(), e.name, MediaKind.IMAGE, value, previousTags = before))
+        }
         val after = media.readImageTags(e.uri)
         return values.all { (k, v) -> after[k] == v }
     }
@@ -189,8 +204,9 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
         var changedSince = 0
         var failed = 0
         val touched = mutableListOf<Uri>()
+        var undoStoppedBy: PendingRecoveryException? = null
         for ((i, item) in items.withIndex()) {
-            if (cancelled()) break
+            if (cancelled() || undoStoppedBy != null) break
             progress("Undoing last batch", i, items.size, item.name)
             val uri = Uri.parse(item.uri)
             val outcome = try {
@@ -203,17 +219,16 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
                         } else if (!UndoLog.canRestore(current, item)) {
                             WriteResult.NOT_RESTORED
                         } else {
-                            media.writeImageTags(uri, item.previousTags, requireSameTail = media.isMotionPhoto(uri))
+                            writer.writeImageTags(uri, item.name, item.previousTags) { }
                             val after = media.readImageTags(uri)
                             if (item.previousTags.all { (k, v) -> after[k] == v }) WriteResult.RESTORED else WriteResult.VERIFY_FAILED
                         }
                     }
                     MediaKind.VIDEO -> media.withVideo(uri, write = true) { io ->
                         val fieldsNow = Mp4Metadata.findTimeFields(io)
-                        val current = fieldsNow.first { it.box == "mvhd" }.value.toString()
                         if (fieldsNow.map { it.value } == item.previousFields.map { it.value }) {
                             WriteResult.RESTORED // already original
-                        } else if (!UndoLog.canRestore(current, item)) {
+                        } else if (!UndoLog.canRestoreVideo(fieldsNow, item)) {
                             WriteResult.NOT_RESTORED
                         } else {
                             Mp4Metadata.restore(io, item.previousFields)
@@ -225,6 +240,7 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
                 }
             } catch (ex: Exception) {
                 Log.w(TAG, "undo failed for ${item.name}", ex)
+                if (ex is PendingRecoveryException) undoStoppedBy = ex
                 WriteResult.FAILED
             }
             when (outcome) {
@@ -249,6 +265,7 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
             Session.changed()
         }
         val wasCancelled = cancelled()
+        val recoveryNote = if (undoStoppedBy != null) recover()?.note else null
         return JobSummary(
             JobSummary.Kind.UNDO,
             title = if (wasCancelled) "Last undo (cancelled)" else "Last undo",
@@ -259,10 +276,51 @@ class JobRunner(private val context: Context, private val progress: (title: Stri
                 JobSummary.Item("Not processed", items.size - restored - changedSince - failed, JobSummary.Tone.NEUTRAL),
             ),
             note = when {
+                undoStoppedBy != null -> "Stopped: ${undoStoppedBy.message}. ${recoveryNote.orEmpty()}"
                 wasCancelled -> "Tap Undo again to continue."
                 failed > 0 -> "The batch is kept so you can retry."
                 else -> ""
             },
+        )
+    }
+
+    // ------------------------------------------------------------------ recovery
+
+    /**
+     * Settles a photo write that was interrupted (app killed, power loss). Runs before every job.
+     * Returns null if nothing was pending.
+     */
+    suspend fun recover(req: JobRequest.Recover? = null): JobSummary? {
+        val outcome = try {
+            when {
+                req?.saveTo != null -> writer.pendingName()?.let { name ->
+                    writer.saveBackupTo(req.saveTo)
+                    SafeWriter.Recovery(name, WriteJournal.Action.COMPLETED, "saved")
+                }
+                req?.force == true -> writer.restoreAnyway()
+                else -> writer.recover()
+            }
+        } catch (ex: Exception) {
+            Log.w(TAG, "recovery failed", ex)
+            SafeWriter.Recovery(writer.pendingName() ?: "unknown file", WriteJournal.Action.ASK_USER, ex.message ?: "error")
+        } ?: return null
+        withContext(Dispatchers.Main) {
+            Session.recoveryNeeded = outcome.takeIf { it.action == WriteJournal.Action.ASK_USER }
+        }
+        val (title, note) = when (outcome.action) {
+            WriteJournal.Action.RESTORE -> "Interrupted write repaired" to "${outcome.name}: the original was restored."
+            WriteJournal.Action.COMPLETED -> if (outcome.detail == "saved") {
+                "Original saved" to "${outcome.name}: the kept original was saved."
+            } else {
+                "Interrupted write checked" to "${outcome.name}: the write had completed."
+            }
+            WriteJournal.Action.UNTOUCHED -> "Interrupted write checked" to "${outcome.name}: the file was not changed."
+            WriteJournal.Action.ASK_USER -> "Interrupted write needs attention" to
+                "${outcome.name}: ${outcome.detail}. The original is kept safe in Exifix."
+        }
+        return JobSummary(
+            if (outcome.action == WriteJournal.Action.ASK_USER) JobSummary.Kind.FAILED else JobSummary.Kind.RECOVER,
+            title, note = note,
         )
     }
 

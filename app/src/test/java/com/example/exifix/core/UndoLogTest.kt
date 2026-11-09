@@ -59,4 +59,21 @@ class UndoLogTest {
         assertFalse(UndoLog.canRestore("2024:01:01 00:00:00", image))
         assertFalse(UndoLog.canRestore(null, image))
     }
+
+    @Test fun skipsALineCutOffByACrash() {
+        val log = UndoLog(tmp.newFolder("undo"))
+        val batch = log.startBatch(1000)
+        batch.append(image)
+        batch.file.appendText(video.toJson().toString().take(30)) // crash while appending
+        assertEquals(listOf(image), log.read(batch.file))
+    }
+
+    @Test fun videoRestoreAcceptsAHalfWrittenPatch() {
+        val written = video.writtenValue.toLong()
+        val prev = video.previousFields
+        assertTrue(UndoLog.canRestoreVideo(prev.map { it.copy(value = written) }, video))
+        assertTrue(UndoLog.canRestoreVideo(listOf(prev[0].copy(value = written), prev[1]), video)) // interrupted
+        assertFalse(UndoLog.canRestoreVideo(listOf(prev[0].copy(value = 123), prev[1]), video)) // changed by something else
+        assertFalse(UndoLog.canRestoreVideo(prev.take(1), video)) // different structure
+    }
 }

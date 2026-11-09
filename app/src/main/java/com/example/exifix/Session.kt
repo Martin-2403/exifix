@@ -74,8 +74,11 @@ data class JobSummary(
     val title: String,
     val items: List<Item> = emptyList(),
     val note: String = "",
+    /** Outcome of settling an interrupted write before this job ran. */
+    val recoveryNote: String = "",
+    val recoveryOk: Boolean = true,
 ) {
-    enum class Kind { SCAN, WRITE, UNDO, FAILED }
+    enum class Kind { SCAN, WRITE, UNDO, RECOVER, FAILED }
     enum class Tone { GOOD, BAD, NEUTRAL }
     data class Item(val label: String, val count: Int, val tone: Tone)
 
@@ -83,6 +86,7 @@ data class JobSummary(
         title,
         items.takeIf { it.isNotEmpty() }?.joinToString(", ") { "${it.label}: ${it.count}" },
         note.takeIf { it.isNotEmpty() },
+        recoveryNote.takeIf { it.isNotEmpty() },
     ).joinToString(" · ")
 }
 
@@ -90,6 +94,9 @@ sealed class JobRequest {
     data class Scan(val treeUri: Uri?, val files: List<Uri>, val options: Options) : JobRequest()
     data class Apply(val items: List<Pair<FileEntry, LocalDateTime>>, val options: Options) : JobRequest()
     data class Undo(val options: Options) : JobRequest()
+
+    /** Settle an interrupted photo write; [force] restores even if the file changed, [saveTo] saves the kept original instead. */
+    data class Recover(val force: Boolean = false, val saveTo: Uri? = null) : JobRequest()
 }
 
 /**
@@ -110,6 +117,11 @@ object Session {
     val progress = MutableStateFlow(Progress())
     /** Bumped whenever entries/decisions change, so the UI redraws. */
     val version = MutableStateFlow(0)
+
+    /** An interrupted write that Exifix could not settle on its own; the UI asks the user. */
+    var recoveryNeeded: SafeWriter.Recovery? = null
+    /** The startup check for interrupted writes ran in this process. */
+    var recoveryChecked = false
 
     @Volatile var cancelRequested = false
     @Volatile var pendingJob: JobRequest? = null

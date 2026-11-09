@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Creates sample photos/videos covering every Exifix status, in testdata/out/ExifixTest.
+# Creates sample photos/videos covering every Exifix status, in testdata/out/ExifixTest, and
+# photos for the write-safety checks in testdata/out/ExifixSafety.
 # Needs ffmpeg and exiftool (brew install ffmpeg exiftool).
 # Push to a device/emulator with:
-#   adb push testdata/out/ExifixTest /sdcard/Pictures/
+#   adb push testdata/out/ExifixTest testdata/out/ExifixSafety /sdcard/Pictures/
 set -euo pipefail
 cd "$(dirname "$0")"
 OUT=out/ExifixTest
@@ -46,5 +47,31 @@ cp "$T/base.jpg" "$OUT/sub/IMG_20230424_170000.heic"                            
 head -c 20000 /dev/urandom > "$OUT/sub/IMG_20230426_190000.jpg"                                                                     # corrupt JPEG
 jpg "sub/05.06.2023 12.30.jpg"                                                                                                      # DATE MISSING, day-first
 
+# --- write-safety set ----------------------------------------------------
+# All named IMG_<date>_100000.jpg, all with a wrong or missing date, so every file is writable.
+S=out/ExifixSafety
+mkdir -p "$S"
+ffmpeg -loglevel error -f lavfi -i testsrc=size=160x120 -frames:v 1 "$T/thumb.jpg"
+ffmpeg -loglevel error -f lavfi -i testsrc=size=4000x3000 -frames:v 1 -q:v 2 "$T/big.jpg"
+
+# phone-like: camera + GPS tags, thumbnail, XMP rating, wrong date -> must be written, all else kept
+cp "$T/base.jpg" "$S/IMG_20230501_100000.jpg"
+ex -DateTimeOriginal="2019:01:01 08:00:00" -CreateDate="2019:01:01 08:00:00" -ModifyDate="2019:01:01 08:00:00" \
+   -Make="TestCam" -Model="T1" -Orientation#=1 -ExposureTime=0.01 -FNumber=1.8 -ISO=100 \
+   -GPSLatitude=48.137 -GPSLatitudeRef=N -GPSLongitude=11.575 -GPSLongitudeRef=E \
+   -XMP:Rating=4 "-ThumbnailImage<=$T/thumb.jpg" "$S/IMG_20230501_100000.jpg"
+# Windows-style XP tags that Android's ExifInterface doesn't know -> must be refused, file untouched
+cp "$T/base.jpg" "$S/IMG_20230502_100000.jpg"
+ex -DateTimeOriginal="2019:01:01 08:00:00" -XPTitle="title" -XPKeywords="a;b" "$S/IMG_20230502_100000.jpg"
+# JPEG comment only (no EXIF) -> written; ExifInterface also copies the comment into UserComment
+cp "$T/base.jpg" "$S/IMG_20230503_100000.jpg"
+ex -Comment="a comment" "$S/IMG_20230503_100000.jpg"
+# stale IFD0 pixel size -> written; ExifInterface corrects it to the real size
+cp "$T/base.jpg" "$S/IMG_20230504_100000.jpg"
+ex -IFD0:ImageWidth=123 -IFD0:ImageHeight=45 "$S/IMG_20230504_100000.jpg"
+# plain copies for the fault-injection tests (debug build), one of them a 12 MP photo
+for d in 05 06 07 08 09; do cp "$T/base.jpg" "$S/IMG_202305${d}_100000.jpg"; done
+cp "$T/big.jpg" "$S/IMG_20230510_100000.jpg"
+
 rm -rf "$T"
-echo "Created $(find "$OUT" -type f | wc -l | tr -d ' ') files in $(pwd)/$OUT"
+echo "Created $(find "$OUT" -type f | wc -l | tr -d ' ') files in $(pwd)/$OUT and $(find "$S" -type f | wc -l | tr -d ' ') in $(pwd)/$S"

@@ -3,6 +3,7 @@ package com.example.exifix.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 enum class MediaKind { IMAGE, VIDEO, OTHER }
 
@@ -65,8 +66,12 @@ class UndoLog(private val dir: File, private val keep: Int = 5) {
         var count = 0
             private set
 
+        /** Appends [entry] and syncs it to disk, so it survives a crash or power loss right after. */
         fun append(entry: UndoEntry) {
-            file.appendText(entry.toJson().toString() + "\n")
+            FileOutputStream(file, true).use { out ->
+                out.write((entry.toJson().toString() + "\n").toByteArray())
+                out.fd.sync()
+            }
             count++
         }
 
@@ -90,8 +95,18 @@ class UndoLog(private val dir: File, private val keep: Int = 5) {
 
     fun latest(): File? = batches().lastOrNull()
 
+    /**
+     * Entries of a batch. A line cut off by a crash is skipped: entries are written before the
+     * file is touched, so an incomplete entry means that file was never modified.
+     */
     fun read(batch: File): List<UndoEntry> =
-        batch.readLines().filter { it.isNotBlank() }.map { UndoEntry.fromJson(JSONObject(it)) }
+        batch.readLines().filter { it.isNotBlank() }.mapNotNull { line ->
+            try {
+                UndoEntry.fromJson(JSONObject(line))
+            } catch (_: Exception) {
+                null
+            }
+        }
 
     fun discard(batch: File) {
         batch.delete()
@@ -110,5 +125,17 @@ class UndoLog(private val dir: File, private val keep: Int = 5) {
 
         /** Only restore when the file still holds exactly what Exifix wrote. */
         fun canRestore(currentValue: String?, entry: UndoEntry): Boolean = currentValue == entry.writtenValue
+
+        /**
+         * Videos: restore only if every timestamp field still holds either its previous value or
+         * the value Exifix wrote (a write interrupted half-way leaves such a mix).
+         */
+        fun canRestoreVideo(now: List<Mp4Metadata.TimeField>, entry: UndoEntry): Boolean {
+            val written = entry.writtenValue.toLongOrNull() ?: return false
+            if (now.size != entry.previousFields.size) return false
+            return now.zip(entry.previousFields).all { (n, p) ->
+                n.box == p.box && n.offset == p.offset && n.width == p.width && (n.value == p.value || n.value == written)
+            }
+        }
     }
 }

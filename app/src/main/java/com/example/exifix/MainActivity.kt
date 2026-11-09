@@ -78,6 +78,12 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private val saveOriginal = registerForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
+        // cancelled picker: check again, which brings the dialog back
+        startJob(if (uri != null) JobRequest.Recover(saveTo = uri) else JobRequest.Recover())
+    }
+    private var recoveryDialog: AlertDialog? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -151,6 +157,12 @@ class MainActivity : ComponentActivity() {
                 Session.progress.combine(Session.version) { p, _ -> p }.collect { render() }
             }
         }
+
+        // A photo write interrupted by a crash or power loss is settled before anything else.
+        if (!Session.recoveryChecked && !Session.progress.value.running) {
+            Session.recoveryChecked = true
+            if (SafeWriter(this).hasPending()) startJob(JobRequest.Recover())
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -174,6 +186,7 @@ class MainActivity : ComponentActivity() {
             mode = Mode.CONFIRM
         }
         lastRunning = running
+        if (!running && Session.recoveryNeeded != null && recoveryDialog == null) showRecoveryDialog()
 
         show(R.id.progressBox, running)
         if (running) {
@@ -309,7 +322,7 @@ class MainActivity : ComponentActivity() {
             if (Session.options.writeOffset && videos < items.size) {
                 append("\n\nPhotos also get your phone's time-zone offset, so Android's gallery picks up the date.")
             }
-            append("\n\nAn undo record is kept and every file is read back to verify.")
+            append("\n\nEvery photo is backed up inside Exifix until the rewritten file has been read back and verified. An undo record is kept.")
         }
         AlertDialog.Builder(this)
             .setTitle("Write dates?")
@@ -318,6 +331,29 @@ class MainActivity : ComponentActivity() {
                 startJob(JobRequest.Apply(items.map { it to Session.target(it)!! }, Session.options))
             }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showRecoveryDialog() {
+        val r = Session.recoveryNeeded ?: return
+        recoveryDialog = AlertDialog.Builder(this)
+            .setTitle("Interrupted write")
+            .setMessage(
+                "Exifix was interrupted while writing ${r.name}. It did not restore the file automatically because " +
+                    "${r.detail}.\n\nA full copy of the original is kept safe inside Exifix. No other photo is " +
+                    "written until this is settled.",
+            )
+            .setPositiveButton("Save original as…") { _, _ ->
+                Session.recoveryNeeded = null
+                saveOriginal.launch(r.name)
+            }
+            .setNeutralButton("Restore original") { _, _ ->
+                Session.recoveryNeeded = null
+                startJob(JobRequest.Recover(force = true))
+            }
+            .setNegativeButton("Later") { _, _ -> Session.recoveryNeeded = null }
+            .setCancelable(false)
+            .setOnDismissListener { recoveryDialog = null }
             .show()
     }
 

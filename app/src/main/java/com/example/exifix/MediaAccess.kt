@@ -9,11 +9,9 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.example.exifix.core.ChannelIO
-import com.example.exifix.core.JpegSegments
 import com.example.exifix.core.MediaKind
 import com.example.exifix.core.MotionPhotoDetector
 import com.example.exifix.core.RandomAccessIO
-import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -98,15 +96,7 @@ class MediaAccess(private val context: Context) {
      * absent (null), so undo restores the file faithfully.
      */
     fun readImageTags(uri: Uri): Map<String, String?> =
-        (cr.openInputStream(uri) ?: throw IOException("cannot open")).use { input ->
-            val exif = ExifInterface(input)
-            (DATE_TAGS + OFFSET_TAGS).associateWith { tag ->
-                exif.getAttribute(tag)?.takeIf {
-                    val range = runCatching { exif.getAttributeRange(tag) }.getOrNull()
-                    range != null && range[0] >= 0
-                }
-            }
-        }
+        (cr.openInputStream(uri) ?: throw IOException("cannot open")).use { input -> readTags(ExifInterface(input)) }
 
     /** Cheap sanity check so obviously broken files are reported at scan time. */
     fun looksLikeJpeg(uri: Uri): Boolean =
@@ -116,81 +106,6 @@ class MediaAccess(private val context: Context) {
         }
 
     fun readImageDate(uri: Uri): LocalDateTime? = embeddedDateFromTags(readImageTags(uri))
-
-    /**
-     * Writes EXIF tags (null removes a tag). The rewrite happens on a private copy first; for
-     * Motion Photos the bytes after the JPEG image are compared before anything touches the
-     * original. The original is then overwritten and truncated to the new length.
-     */
-    fun writeImageTags(uri: Uri, values: Map<String, String?>, requireSameTail: Boolean) {
-        val work = File(context.cacheDir, "work").apply { mkdirs() }
-        val original = File(work, "original.jpg")
-        val edited = File(work, "edited.jpg")
-        try {
-            (cr.openInputStream(uri) ?: throw IOException("cannot open")).use { input ->
-                original.outputStream().use { input.copyTo(it) }
-            }
-            original.copyTo(edited, overwrite = true)
-            val exif = ExifInterface(edited.absolutePath)
-            values.forEach { (tag, value) -> exif.setAttribute(tag, value) }
-            exif.saveAttributes()
-
-            if (requireSameTail) {
-                // Only segments before the image data may change; image data and an appended
-                // video (everything from SOS to the end) must be byte-identical.
-                val sos = FileInputStream(original).channel.use { JpegSegments.scanDataOffset(ChannelIO(it)) }
-                if (!tailsEqual(original, edited, original.length() - sos)) {
-                    throw IOException("embedded video would change, file left untouched")
-                }
-            }
-
-            val pfd = cr.openFileDescriptor(uri, "rw") ?: throw IOException("cannot open for writing")
-            pfd.use {
-                val out = FileOutputStream(it.fileDescriptor).channel
-                FileInputStream(edited).channel.use { src ->
-                    var pos = 0L
-                    val size = src.size()
-                    val buf = ByteBuffer.allocate(64 * 1024)
-                    while (pos < size) {
-                        buf.clear()
-                        val n = src.read(buf, pos)
-                        if (n <= 0) break
-                        buf.flip()
-                        var written = 0
-                        while (buf.hasRemaining()) written += out.write(buf, pos + written)
-                        pos += n
-                    }
-                    out.truncate(size)
-                    out.force(true)
-                }
-            }
-        } finally {
-            original.delete()
-            edited.delete()
-        }
-    }
-
-    /** Compares the last [n] bytes of two files in chunks. */
-    private fun tailsEqual(a: File, b: File, n: Long): Boolean {
-        if (n <= 0 || n > a.length() || n > b.length()) return false
-        FileInputStream(a).channel.use { ca ->
-            FileInputStream(b).channel.use { cb ->
-                val ioA = ChannelIO(ca)
-                val ioB = ChannelIO(cb)
-                val bufA = ByteArray(64 * 1024)
-                val bufB = ByteArray(64 * 1024)
-                var done = 0L
-                while (done < n) {
-                    val len = minOf(bufA.size.toLong(), n - done).toInt()
-                    ioA.readFully(a.length() - n + done, bufA, len)
-                    ioB.readFully(b.length() - n + done, bufB, len)
-                    for (i in 0 until len) if (bufA[i] != bufB[i]) return false
-                    done += len
-                }
-            }
-        }
-        return true
-    }
 
     fun isMotionPhoto(uri: Uri): Boolean {
         val pfd = cr.openFileDescriptor(uri, "r") ?: return false
@@ -252,6 +167,25 @@ class MediaAccess(private val context: Context) {
             ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
             ExifInterface.TAG_OFFSET_TIME,
         )
+        /** TIFF tag numbers of [DATE_TAGS] and [OFFSET_TAGS], for the byte-level EXIF check. */
+        val TAG_IDS = mapOf(
+            ExifInterface.TAG_DATETIME to 0x0132,
+            ExifInterface.TAG_DATETIME_ORIGINAL to 0x9003,
+            ExifInterface.TAG_DATETIME_DIGITIZED to 0x9004,
+            ExifInterface.TAG_OFFSET_TIME to 0x9010,
+            ExifInterface.TAG_OFFSET_TIME_ORIGINAL to 0x9011,
+            ExifInterface.TAG_OFFSET_TIME_DIGITIZED to 0x9012,
+        )
+
+        /** Date + offset tags as stored in the file; values ExifInterface synthesized (no file offset) count as absent. */
+        fun readTags(exif: ExifInterface): Map<String, String?> =
+            (DATE_TAGS + OFFSET_TAGS).associateWith { tag ->
+                exif.getAttribute(tag)?.takeIf {
+                    val range = runCatching { exif.getAttributeRange(tag) }.getOrNull()
+                    range != null && range[0] >= 0
+                }
+            }
+
         val EXIF_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
         private val OFFSET_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("xxx")
 
