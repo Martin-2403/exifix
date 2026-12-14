@@ -20,6 +20,20 @@ android {
         versionName = "0.1.0"
     }
 
+    // Release key from the environment (set by CI, see README "Building on GitHub").
+    // Without it, release builds are signed with the local debug key so the APK still installs.
+    val releaseKeystore = providers.environmentVariable("EXIFIX_KEYSTORE").orNull
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = providers.environmentVariable("EXIFIX_KEYSTORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("EXIFIX_KEY_ALIAS").getOrElse("exifix")
+                keyPassword = storePassword // PKCS12 keystores use one password for store and key
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -28,8 +42,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Sideload only: sign release builds with the local debug key so the APK installs directly.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
     buildFeatures {

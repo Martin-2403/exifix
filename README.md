@@ -150,9 +150,42 @@ export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 adb install -r app/build/outputs/apk/release/exifix-release.apk
 ```
 
-Release builds are minified and signed with the local debug key, which is fine for sideloading
-only. Create your own keystore and change the package ID (`com.example.exifix`) before publishing
-anywhere.
+Release builds are minified. Without a release key (see below) they are signed with the local
+debug key, which is fine for sideloading only. Change the package ID (`com.example.exifix`) before
+publishing to a store.
+
+### Building on GitHub
+
+`.github/workflows/build-apk.yml` runs the unit tests and builds the release APK on every push to
+`main`, every pull request, and on demand (Actions → Build APK → Run workflow). The APK is attached
+to the run as an artifact. Pushing a tag `v<versionName>` (e.g. `v0.1.0`) also creates a public
+GitHub release with the APK, which is the easiest way to download it on the phone.
+
+Android only installs an update if it is signed with the same key as the installed app, so the
+workflow signs with a release key kept in repository secrets. Without the secrets, CI builds use a
+throwaway key (file name ends in `-throwaway-key`) and tagged releases fail.
+
+One-time setup (keep the keystore and password safe, e.g. in your password manager: a lost key
+means you can't update the app anymore without reinstalling):
+
+```bash
+# prompts for a password; keep the file outside the repo
+keytool -genkeypair -keystore ~/exifix-release.jks -storetype PKCS12 -alias exifix \
+  -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Exifix"
+base64 -i ~/exifix-release.jks | gh secret set EXIFIX_KEYSTORE_BASE64
+gh secret set EXIFIX_KEYSTORE_PASSWORD   # prompts, so the password stays out of shell history
+```
+
+To build locally with the same key, export `EXIFIX_KEYSTORE=~/exifix-release.jks` and
+`EXIFIX_KEYSTORE_PASSWORD` (e.g. `read -rs EXIFIX_KEYSTORE_PASSWORD && export EXIFIX_KEYSTORE_PASSWORD`)
+before `./gradlew :app:assembleRelease`.
+
+Switching an installed debug-key build to the release key needs one uninstall, which deletes
+Exifix's app data: the undo record of the last batch and any original still kept for crash
+recovery. Open Exifix first and settle any recovery dialog before uninstalling. Your photos and
+videos are not affected.
+
+Each run's summary shows the APK's signing certificate (SHA-256) so you can check which key it uses.
 
 ## Project layout
 

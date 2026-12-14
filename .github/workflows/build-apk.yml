@@ -1,0 +1,109 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      apk: ${{ steps.apk.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      # Caches Gradle and validates the committed wrapper jar
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Check tag matches versionName
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match versionName $version in app/build.gradle.kts"
+            exit 1
+          fi
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.EXIFIX_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/exifix-release.jks"
+            echo "EXIFIX_KEYSTORE=$RUNNER_TEMP/exifix-release.jks" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Releases need the EXIFIX_KEYSTORE_BASE64 secret (see README)"
+            exit 1
+          else
+            echo "::warning::No signing secret: this APK uses a throwaway key and can't update an installed Exifix"
+          fi
+
+      - name: Unit tests and release APK
+        env:
+          EXIFIX_KEYSTORE_PASSWORD: ${{ secrets.EXIFIX_KEYSTORE_PASSWORD }}
+        run: ./gradlew testDebugUnitTest assembleRelease
+
+      - name: Name and verify APK
+        id: apk
+        run: |
+          if [ -n "${EXIFIX_KEYSTORE:-}" ]; then key=""; else key="-throwaway-key"; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            name="exifix-$GITHUB_REF_NAME.apk"
+          else
+            name="exifix-${GITHUB_SHA::7}$key.apk"
+          fi
+          mkdir -p dist
+          cp app/build/outputs/apk/release/exifix-release.apk "dist/$name"
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          "$apksigner" verify --print-certs "dist/$name" | grep -E 'Signer #1 certificate (DN|SHA-256)' | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/exifix-release.jks"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/${{ steps.apk.outputs.name }}
+          archive: false
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.apk }}
+          path: dist
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK: ${{ needs.build.outputs.apk }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" "dist/$APK" \
+            --repo "$GITHUB_REPOSITORY" --title "Exifix $GITHUB_REF_NAME" --generate-notes
